@@ -1,17 +1,18 @@
 package com.github.catvod.net;
 
 import android.annotation.SuppressLint;
-import android.text.TextUtils;
 
 import androidx.collection.ArrayMap;
 
+import com.github.catvod.net.interceptor.AuthInterceptor;
 import com.github.catvod.net.interceptor.RequestInterceptor;
 import com.github.catvod.net.interceptor.ResponseInterceptor;
-import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Auth;
+import com.google.common.net.HttpHeaders;
 
-import java.net.ProxySelector;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -20,7 +21,6 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
-import okhttp3.Cache;
 import okhttp3.Call;
 import okhttp3.FormBody;
 import okhttp3.Headers;
@@ -28,46 +28,48 @@ import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
-import okhttp3.dnsoverhttps.DnsOverHttps;
+import okhttp3.Response;
 
 public class OkHttp {
 
-    private static final int TIMEOUT = 30 * 1000;
-    private static final int CACHE = 100 * 1024 * 1024;
-    private static final ProxySelector defaultSelector;
+    private static final long TIMEOUT = TimeUnit.SECONDS.toMillis(30);
 
-    private boolean proxy;
-    private DnsOverHttps dns;
-    private OkHttpClient client;
+    private ResponseInterceptor responseInterceptor;
+    private RequestInterceptor requestInterceptor;
+    private AuthInterceptor authInterceptor;
+    private OkAuthenticator authenticator;
     private OkProxySelector selector;
-
-    static {
-        defaultSelector = ProxySelector.getDefault();
-    }
-
-    private static class Loader {
-        static volatile OkHttp INSTANCE = new OkHttp();
-    }
+    private OkHttpClient client;
+    private OkHttpClient player;
+    private OkDns dns;
 
     public static OkHttp get() {
         return Loader.INSTANCE;
     }
 
-    public static DnsOverHttps dns() {
-        return get().dns;
+    public static OkDns dns() {
+        if (get().dns != null) return get().dns;
+        return get().dns = new OkDns();
     }
 
-    public static void setDoh(Doh doh) {
-        OkHttpClient dohClient = new OkHttpClient.Builder().cache(new Cache(Path.doh(), CACHE)).build();
-        get().dns = doh.getUrl().isEmpty() ? new DnsOverHttps.Builder().client(dohClient).build() : new DnsOverHttps.Builder().client(dohClient).url(HttpUrl.get(doh.getUrl())).bootstrapDnsHosts(doh.getHosts()).build();
+    public static ResponseInterceptor responseInterceptor() {
+        if (get().responseInterceptor != null) return get().responseInterceptor;
+        return get().responseInterceptor = new ResponseInterceptor();
     }
 
-    public static void setProxy(String proxy) {
-        selector().clear();
-        ProxySelector.setDefault(TextUtils.isEmpty(proxy) ? defaultSelector : selector());
-        if (!TextUtils.isEmpty(proxy)) selector().setProxy(proxy);
-        get().proxy = !TextUtils.isEmpty(proxy);
-        get().client = null;
+    public static RequestInterceptor requestInterceptor() {
+        if (get().requestInterceptor != null) return get().requestInterceptor;
+        return get().requestInterceptor = new RequestInterceptor();
+    }
+
+    public static AuthInterceptor authInterceptor() {
+        if (get().authInterceptor != null) return get().authInterceptor;
+        return get().authInterceptor = new AuthInterceptor();
+    }
+
+    public static OkAuthenticator authenticator() {
+        if (get().authenticator != null) return get().authenticator;
+        return get().authenticator = new OkAuthenticator(selector());
     }
 
     public static OkProxySelector selector() {
@@ -75,45 +77,136 @@ public class OkHttp {
         return get().selector = new OkProxySelector();
     }
 
-    public static OkHttpClient client() {
+    public static synchronized OkHttpClient client() {
         if (get().client != null) return get().client;
         return get().client = getBuilder().build();
     }
 
-    public static OkHttpClient client(int timeout) {
+    public static synchronized OkHttpClient player() {
+        if (get().player != null) return get().player;
+        return get().player = getBuilder().build();
+    }
+
+    public static Call.Factory player(Auth.Context auth) {
+        OkHttpClient client = player();
+        return auth == null ? client : request -> client.newCall(applyAuth(request, auth));
+    }
+
+    static Request applyAuth(Request request, Auth.Context auth) {
+        String authorization = request.header(HttpHeaders.AUTHORIZATION);
+        Map<String, String> headers = authorization == null ? Collections.emptyMap() : Collections.singletonMap(HttpHeaders.AUTHORIZATION, authorization);
+        String url = auth.getUrl(request.url().toString(), headers);
+        Request.Builder builder = request.newBuilder().url(url).tag(Auth.Context.class, auth);
+        auth.getHeaders(url, headers).forEach(builder::header);
+        return builder.build();
+    }
+
+    public static OkHttpClient client(long timeout) {
         return client().newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).build();
     }
 
+    // 兼容已发布插件 jar 对 int 签名 client(int)/noRedirect(int)/client(boolean,int) 的调用
+    public static OkHttpClient client(int timeout) {
+        return client((long) timeout);
+    }
+
     public static OkHttpClient noRedirect(int timeout) {
-        return client().newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build();
+        return noRedirect((long) timeout);
     }
 
     public static OkHttpClient client(boolean redirect, int timeout) {
+        return client(redirect, (long) timeout);
+    }
+
+    public static OkHttpClient noRedirect() {
+        return noRedirect(TIMEOUT);
+    }
+
+    public static OkHttpClient noRedirect(long timeout) {
+        OkHttpClient.Builder builder = client().newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false);
+        builder.interceptors().removeIf(item -> item instanceof ProxyRedirectInterceptor);
+        return builder.build();
+    }
+
+    public static OkHttpClient client(boolean redirect, long timeout) {
         return redirect ? client(timeout) : noRedirect(timeout);
     }
 
-    public static Call newCall(String url, Headers headers) {
-        return client().newCall(new Request.Builder().url(url).headers(headers).build());
+    public static String string(String url) {
+        if (!url.startsWith("http")) return "";
+        try (Response res = newCall(url).execute()) {
+            return res.body().string();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return "";
+        }
+    }
+
+    public static String string(String url, Map<String, String> headers) {
+        if (!url.startsWith("http")) return "";
+        try (Response res = newCall(url, headers).execute()) {
+            return res.body().string();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return "";
+        }
     }
 
     public static Call newCall(String url) {
         return client().newCall(new Request.Builder().url(url).build());
     }
 
-    public static Call newCall(String url, ArrayMap<String, String> params) {
-        return client().newCall(new Request.Builder().url(buildUrl(url, params)).build());
+    public static Call newCall(String url, String tag) {
+        return client().newCall(new Request.Builder().url(url).tag(tag).build());
     }
 
-    public static Call newCall(String url, Headers headers, ArrayMap<String, String> params) {
-        return client().newCall(new Request.Builder().url(buildUrl(url, params)).headers(headers).build());
+    public static Call newCall(OkHttpClient client, String url) {
+        return client.newCall(new Request.Builder().url(url).build());
     }
 
-    public static Call newCall(String url, RequestBody body) {
-        return client().newCall(new Request.Builder().url(url).post(body).build());
+    public static Call newCall(OkHttpClient client, String url, String tag) {
+        return client.newCall(new Request.Builder().url(url).tag(tag).build());
     }
 
-    public static Call newCall(String url, Headers headers, RequestBody body) {
-        return client().newCall(new Request.Builder().url(url).headers(headers).post(body).build());
+    public static Call newCall(String url, Map<String, String> headers) {
+        return client().newCall(new Request.Builder().url(url).headers(Headers.of(headers)).build());
+    }
+
+    public static Call newCall(String url, Map<String, String> headers, Auth.Context auth) {
+        return client().newCall(new Request.Builder().url(url).headers(Headers.of(headers)).tag(Auth.Context.class, auth).build());
+    }
+
+    public static Call newCall(String url, Map<String, String> headers, ArrayMap<String, String> params) {
+        return client().newCall(new Request.Builder().url(buildUrl(url, params)).headers(Headers.of(headers)).build());
+    }
+
+    public static Call newCall(String url, Map<String, String> headers, RequestBody body) {
+        return client().newCall(new Request.Builder().url(url).headers(Headers.of(headers)).post(body).build());
+    }
+
+    public static Call newCall(String url, RequestBody body, String tag) {
+        return client().newCall(new Request.Builder().url(url).post(body).tag(tag).build());
+    }
+
+    public static Call newCall(OkHttpClient client, String url, RequestBody body) {
+        return client.newCall(new Request.Builder().url(url).post(body).build());
+    }
+
+    public static void cancel(String tag) {
+        cancel(client(), tag);
+    }
+
+    public static void cancel(OkHttpClient client, String tag) {
+        for (Call call : client.dispatcher().queuedCalls()) if (tag.equals(call.request().tag())) call.cancel();
+        for (Call call : client.dispatcher().runningCalls()) if (tag.equals(call.request().tag())) call.cancel();
+    }
+
+    public static void cancelAll() {
+        cancelAll(client());
+    }
+
+    public static void cancelAll(OkHttpClient client) {
+        client.dispatcher().cancelAll();
     }
 
     public static FormBody toBody(ArrayMap<String, String> params) {
@@ -129,23 +222,14 @@ public class OkHttp {
     }
 
     private static OkHttpClient.Builder getBuilder() {
-        OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                .addInterceptor(new RequestInterceptor())
-                .addNetworkInterceptor(new ResponseInterceptor())
-                .cache(new Cache(Path.okgo(), 50 * 1024 * 1024))
-                .connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS)
-                .readTimeout(TIMEOUT, TimeUnit.MILLISECONDS)
-                .writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS)
-                .dns(dns())
-                .hostnameVerifier((hostname, session) -> true)
-                .followRedirects(true)
-                .sslSocketFactory(getSSLContext().getSocketFactory(), trustAllCertificates());
-        builder.proxySelector(get().proxy ? selector() : defaultSelector);
+        OkProxySelector selector = selector();
+        OkHttpClient.Builder builder = new OkHttpClient.Builder().addInterceptor(requestInterceptor()).addInterceptor(authInterceptor()).addInterceptor(new ProxyRedirectInterceptor(selector)).addNetworkInterceptor(responseInterceptor()).connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).dns(dns()).hostnameVerifier((hostname, session) -> true).sslSocketFactory(getSSLContext().getSocketFactory(), trustAllCertificates()).followRedirects(false);
+        builder.proxyAuthenticator(authenticator());
+        builder.proxySelector(selector);
         return builder;
     }
 
-
-    public static SSLContext getSSLContext() {
+    private static SSLContext getSSLContext() {
         try {
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(null, new TrustManager[]{trustAllCertificates()}, new SecureRandom());
@@ -156,7 +240,7 @@ public class OkHttp {
     }
 
     @SuppressLint({"TrustAllX509TrustManager", "CustomX509TrustManager"})
-    public static X509TrustManager trustAllCertificates() {
+    private static X509TrustManager trustAllCertificates() {
         return new X509TrustManager() {
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType) {
@@ -171,5 +255,18 @@ public class OkHttp {
                 return new X509Certificate[0];
             }
         };
+    }
+
+    public void clear() {
+        cancelAll();
+        dns().clear();
+        selector().clear();
+        authInterceptor().clear();
+        requestInterceptor().clear();
+        responseInterceptor().clear();
+    }
+
+    private static class Loader {
+        static volatile OkHttp INSTANCE = new OkHttp();
     }
 }

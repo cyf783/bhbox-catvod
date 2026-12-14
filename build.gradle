@@ -1,16 +1,23 @@
 plugins {
-    id 'com.android.library' version '8.5.1'
+    id 'com.android.library' version '8.7.3'
     id 'maven-publish'
 }
 
 android {
     namespace 'com.github.catvod.crawler'
-    compileSdk 35
+    compileSdk 37
 
     defaultConfig {
         minSdk 23
         targetSdk 28
         consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        // Java 17 语法统一；Download/Net 等使用 java.time、java.nio.file，需 core library desugaring（minSdk 23）
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     buildTypes {
@@ -28,13 +35,16 @@ android {
 }
 
 def gsonVersion = '2.13.2'
-def okhttpVersion = '5.3.2'
+def okhttpVersion = '5.5.1'
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation 'androidx.core:core:1.13.1'
     api 'androidx.annotation:annotation:1.3.0'
     api 'com.orhanobut:logger:2.2.0'
     api 'net.sourceforge.streamsupport:android-retrofuture:1.7.4'
     api "com.google.code.gson:gson:$gsonVersion"
+    // 5.4.0 引入 Chain.withProxySelector（ProxyRedirectInterceptor 依赖）；5.5 Dns 接口仅新增 default 方法，vendored DnsOverHttps 兼容
     api "com.squareup.okhttp3:okhttp:$okhttpVersion"
     api 'androidx.preference:preference:1.2.1'
     api('com.google.guava:guava:33.0.0-android') {
@@ -54,7 +64,7 @@ afterEvaluate {
                 from components.release
                 groupId = 'com.github.cyf783'
                 artifactId = 'bhbox-catvod'
-                version = '1.0.6'
+                version = '1.0.7'
             }
         }
     }

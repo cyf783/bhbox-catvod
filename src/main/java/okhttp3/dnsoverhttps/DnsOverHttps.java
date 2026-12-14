@@ -27,36 +27,21 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 import okhttp3.CacheControl;
-import okhttp3.Call;
-import okhttp3.Callback;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
-import okhttp3.Request;
 import okhttp3.RequestBody;
-import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okhttp3.internal.platform.Platform;
 import okhttp3.internal.publicsuffix.PublicSuffixDatabase;
 import okio.ByteString;
 
 /**
- * DNS over HTTPS implementation.
- * <p>
- * Implementation of https://tools.ietf.org/html/draft-ietf-doh-dns-over-https-13
- *
- * <blockquote>A DNS API client encodes a single DNS query into an HTTP request
- * using either the HTTP GET or POST method and the other requirements
- * of this section.  The DNS API server defines the URI used by the
- * request through the use of a URI Template.</blockquote>
- *
- * <h3>Warning: This is a non-final API.</h3>
- *
- * <p><strong>As of OkHttp 3.11, this feature is an unstable preview: the API is subject to change,
- * and the implementation is incomplete. We expect that OkHttp 3.12 or 3.13 will finalize this API.
- * Until then, expect API and behavior changes when you update your OkHttp dependency.</strong>
+ * DNS over HTTPS implementation（vendored 自 OkHttp 3.x）。
+ * <p>OkHttp 5.5 起 Dns 接口新增嵌套类型 Dns.Call/Dns.Request/Dns.Callback，与本文件裸名
+ * Request/Callback/Call 产生名称遮蔽（类实现 Dns 后嵌套类型优先解析），故一律使用全限定名。
  */
 public class DnsOverHttps implements Dns {
     public static final MediaType DNS_MESSAGE = MediaType.get("application/dns-message");
@@ -156,7 +141,7 @@ public class DnsOverHttps implements Dns {
     }
 
     private List<InetAddress> lookupHttps(String hostname) throws UnknownHostException {
-        List<Call> networkRequests = new ArrayList<>(2);
+        List<okhttp3.Call> networkRequests = new ArrayList<>(2);
         List<Exception> failures = new ArrayList<>(2);
         List<InetAddress> results = new ArrayList<>(5);
 
@@ -175,10 +160,10 @@ public class DnsOverHttps implements Dns {
         // return throwBestFailure(hostname, failures);
     }
 
-    private void buildRequest(String hostname, List<Call> networkRequests, List<InetAddress> results,
+    private void buildRequest(String hostname, List<okhttp3.Call> networkRequests, List<InetAddress> results,
                               List<Exception> failures, int type) {
-        Request request = buildRequest(hostname, type);
-        Response response = getCacheOnlyResponse(request);
+        okhttp3.Request request = buildRequest(hostname, type);
+        okhttp3.Response response = getCacheOnlyResponse(request);
 
         if (response != null) {
             processResponse(response, hostname, results, failures);
@@ -188,8 +173,8 @@ public class DnsOverHttps implements Dns {
     }
 
     private byte[] executeRequestsSync(String hostname, int type) throws IOException {
-        Request request = buildRequest(hostname, type);
-        Response response = getCacheOnlyResponse(request);
+        okhttp3.Request request = buildRequest(hostname, type);
+        okhttp3.Response response = getCacheOnlyResponse(request);
 
         if (response == null) {
             response = client.newCall(request).execute();
@@ -197,14 +182,14 @@ public class DnsOverHttps implements Dns {
         return response.body().bytes();
     }
 
-    private void executeRequests(final String hostname, List<Call> networkRequests,
+    private void executeRequests(final String hostname, List<okhttp3.Call> networkRequests,
                                  final List<InetAddress> responses, final List<Exception> failures) {
         final CountDownLatch latch = new CountDownLatch(networkRequests.size());
 
-        for (Call call : networkRequests) {
-            call.enqueue(new Callback() {
+        for (okhttp3.Call call : networkRequests) {
+            call.enqueue(new okhttp3.Callback() {
                 @Override
-                public void onFailure(Call call, IOException e) {
+                public void onFailure(okhttp3.Call call, IOException e) {
                     synchronized (failures) {
                         failures.add(e);
                     }
@@ -212,7 +197,7 @@ public class DnsOverHttps implements Dns {
                 }
 
                 @Override
-                public void onResponse(Call call, Response response) {
+                public void onResponse(okhttp3.Call call, okhttp3.Response response) {
                     processResponse(response, hostname, responses, failures);
                     latch.countDown();
                 }
@@ -226,7 +211,7 @@ public class DnsOverHttps implements Dns {
         }
     }
 
-    private void processResponse(Response response, String hostname, List<InetAddress> results,
+    private void processResponse(okhttp3.Response response, String hostname, List<InetAddress> results,
                                  List<Exception> failures) {
         try {
             List<InetAddress> addresses = readResponse(hostname, response);
@@ -258,12 +243,12 @@ public class DnsOverHttps implements Dns {
     }
 
     private @Nullable
-    Response getCacheOnlyResponse(Request request) {
+    okhttp3.Response getCacheOnlyResponse(okhttp3.Request request) {
         if (!post && client.cache() != null) {
             try {
-                Request cacheRequest = request.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build();
+                okhttp3.Request cacheRequest = request.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build();
 
-                Response cacheResponse = client.newCall(cacheRequest).execute();
+                okhttp3.Response cacheResponse = client.newCall(cacheRequest).execute();
 
                 if (cacheResponse.code() != 504) {
                     return cacheResponse;
@@ -277,7 +262,7 @@ public class DnsOverHttps implements Dns {
         return null;
     }
 
-    private List<InetAddress> readResponse(String hostname, Response response) throws Exception {
+    private List<InetAddress> readResponse(String hostname, okhttp3.Response response) throws Exception {
         if (response.cacheResponse() == null && response.protocol() != Protocol.HTTP_2) {
             Platform.get().log("Incorrect protocol: " + response.protocol(), Platform.WARN, null);
         }
@@ -305,8 +290,8 @@ public class DnsOverHttps implements Dns {
         }
     }
 
-    private Request buildRequest(String hostname, int type) {
-        Request.Builder requestBuilder = new Request.Builder().header("Accept", DNS_MESSAGE.toString());
+    private okhttp3.Request buildRequest(String hostname, int type) {
+        okhttp3.Request.Builder requestBuilder = new okhttp3.Request.Builder().header("Accept", DNS_MESSAGE.toString());
 
         ByteString query = DnsRecordCodec.encodeQuery(hostname, type);
 

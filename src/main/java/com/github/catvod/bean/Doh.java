@@ -1,12 +1,16 @@
-package com.github.catvod.net;
+package com.github.catvod.bean;
 
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.annotations.SerializedName;
+import com.google.gson.reflect.TypeToken;
 
+import java.lang.reflect.Type;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,6 +24,21 @@ public class Doh {
     private String url;
     @SerializedName("ips")
     private List<String> ips;
+
+    public static Doh objectFrom(String str) {
+        Doh item = new Gson().fromJson(str, Doh.class);
+        return item == null ? new Doh() : item;
+    }
+
+    public static List<Doh> arrayFrom(JsonElement element) {
+        try {
+            Type listType = TypeToken.getParameterized(List.class, Doh.class).getType();
+            List<Doh> items = new Gson().fromJson(element, listType);
+            return items == null ? new ArrayList<>() : items;
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
 
     public Doh name(String name) {
         this.name = name;
@@ -54,11 +73,15 @@ public class Doh {
     }
 
     @Override
-    public boolean equals(Object obj) {
+    public boolean equals(@Nullable Object obj) {
         if (this == obj) return true;
-        if (!(obj instanceof Doh)) return false;
-        Doh it = (Doh) obj;
+        if (!(obj instanceof Doh it)) return false;
         return getUrl().equals(it.getUrl());
+    }
+
+    @Override
+    public int hashCode() {
+        return getUrl().hashCode();
     }
 
     @NonNull

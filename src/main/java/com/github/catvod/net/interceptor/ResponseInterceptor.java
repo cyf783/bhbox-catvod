@@ -1,66 +1,96 @@
 package com.github.catvod.net.interceptor;
 
-import android.net.Uri;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.github.catvod.utils.Util;
 import com.google.common.net.HttpHeaders;
 
 import java.io.IOException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.Inflater;
-import java.util.zip.InflaterInputStream;
 
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
+import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okio.BufferedSource;
+import okio.InflaterSource;
 import okio.Okio;
 
 public class ResponseInterceptor implements Interceptor {
+
+    private final ConcurrentHashMap<String, String> redirectMap;
+
+    public ResponseInterceptor() {
+        redirectMap = new ConcurrentHashMap<>();
+    }
+
+    public void clear() {
+        redirectMap.clear();
+    }
 
     @NonNull
     @Override
     public Response intercept(@NonNull Chain chain) throws IOException {
         Response response = chain.proceed(chain.request());
-        String location = response.header(HttpHeaders.LOCATION);
         String encoding = response.header(HttpHeaders.CONTENT_ENCODING);
-        if (response.isRedirect() && location != null) checkAuth(response, location);
-        if (response.body() != null && "deflate".equals(encoding)) return deflate(response);
+        if ("deflate".equalsIgnoreCase(encoding)) return deflate(response);
+        if (response.code() == 406 && redirectMap.containsKey(response.request().url().toString())) return redirect(response.request(), response);
+        if (response.code() == 302 && response.header(HttpHeaders.LOCATION) != null) redirectMap.put(response.header(HttpHeaders.LOCATION), response.request().url().toString());
         return response;
     }
 
-    private void checkAuth(Response response, String location) {
+    private Response redirect(Request request, Response response) {
+        response.close();
+        return new Response.Builder().request(request).protocol(response.protocol()).code(302).message("Found").header(HttpHeaders.LOCATION, redirectMap.get(request.url().toString())).build();
+    }
+
+    private Response deflate(Response response) throws IOException {
         try {
-            Uri uri = Uri.parse(location);
-            if (uri.getUserInfo() == null) return;
-            response.header(HttpHeaders.AUTHORIZATION, Util.basic(uri.getUserInfo()));
-        } catch (Exception e) {
-            e.printStackTrace();
+            ResponseBody body = response.body();
+            BufferedSource source = body.source();
+            BufferedSource decoded = Okio.buffer(new InflaterSource(source, new Inflater(!isZlib(source))));
+            return response.newBuilder().removeHeader(HttpHeaders.CONTENT_ENCODING).removeHeader(HttpHeaders.CONTENT_LENGTH).body(getBody(body, decoded)).build();
+        } catch (IOException | RuntimeException | Error error) {
+            closeAfterFailure(response, error);
+            throw error;
         }
     }
 
-    private Response deflate(Response response) {
-        InflaterInputStream is = new InflaterInputStream(response.body().byteStream(), new Inflater(true));
-        return response.newBuilder().headers(response.headers()).body(new ResponseBody() {
+    private void closeAfterFailure(Response response, Throwable failure) {
+        try {
+            response.close();
+        } catch (RuntimeException | Error error) {
+            if (failure != error) failure.addSuppressed(error);
+        }
+    }
+
+    private boolean isZlib(BufferedSource source) throws IOException {
+        if (!source.request(2)) return false;
+        int cmf = source.getBuffer().getByte(0) & 0xff;
+        int flg = source.getBuffer().getByte(1) & 0xff;
+        return (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 == 0;
+    }
+
+    private ResponseBody getBody(ResponseBody body, BufferedSource source) {
+        return new ResponseBody() {
             @Nullable
             @Override
             public MediaType contentType() {
-                return response.body().contentType();
+                return body.contentType();
             }
 
             @Override
             public long contentLength() {
-                return response.body().contentLength();
+                return -1;
             }
 
             @NonNull
             @Override
             public BufferedSource source() {
-                return Okio.buffer(Okio.source(is));
+                return source;
             }
-        }).build();
+        };
     }
 }

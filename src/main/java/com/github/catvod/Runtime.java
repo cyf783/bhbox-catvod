@@ -3,6 +3,7 @@ package com.github.catvod;
 import android.app.Activity;
 import android.content.Context;
 
+import com.github.catvod.net.Net;
 import com.github.catvod.utils.Task;
 
 import java.lang.ref.WeakReference;
@@ -18,6 +19,9 @@ public class Runtime {
     private volatile Supplier<Activity> activity;
     private volatile Consumer<String> toast;
     private volatile BiFunction<String, Function<String, CompletableFuture<String>>, CompletableFuture<String>> dialog;
+    private volatile Function<String, Boolean> openWeb;
+    private volatile Net.Cookies cookies;
+    private volatile Supplier<String> userAgent;
     private WeakReference<Context> context;
 
     private static Runtime get() {
@@ -58,6 +62,34 @@ public class Runtime {
         BiFunction<String, Function<String, CompletableFuture<String>>, CompletableFuture<String>> dialog = get().dialog;
         if (dialog == null) return Task.failedFuture(new UnsupportedOperationException("Dialog requires a compatible App"));
         return dialog.apply(options, callback);
+    }
+
+    public static void setOpenWeb(Function<String, Boolean> openWeb) {
+        get().openWeb = openWeb;
+    }
+
+    public static boolean openWeb(String options) {
+        Function<String, Boolean> openWeb = get().openWeb;
+        return openWeb != null && openWeb.apply(options);
+    }
+
+    /** 蜘蛛 cookie 提供者（WebView CookieManager 共享登录态）：宿主注入，缺省返回空。 */
+    public static void setCookies(Net.Cookies cookies) {
+        get().cookies = cookies;
+    }
+
+    public static Net.Cookies cookies() {
+        return get().cookies;
+    }
+
+    /** WebView 默认 UA：宿主注入，缺省返回空串。 */
+    public static void setUserAgent(Supplier<String> userAgent) {
+        get().userAgent = userAgent;
+    }
+
+    public static String userAgent() {
+        Supplier<String> userAgent = get().userAgent;
+        return userAgent == null ? "" : userAgent.get();
     }
 
     private static class Loader {

@@ -3,12 +3,12 @@ package com.github.catvod.net.interceptor;
 import androidx.annotation.NonNull;
 
 import com.github.catvod.Init;
+import com.github.catvod.utils.Auth;
 import com.github.catvod.utils.Util;
 import com.google.common.net.HttpHeaders;
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import okhttp3.HttpUrl;
 import okhttp3.Interceptor;
@@ -17,12 +17,14 @@ import okhttp3.Response;
 
 public class RequestInterceptor implements Interceptor {
 
-    private final Map<String, String> userMap;
-    private final Map<String, String> authMap;
+    private final ConcurrentHashMap<String, String> authMap;
 
     public RequestInterceptor() {
-        this.userMap = new HashMap<>();
-        this.authMap = new HashMap<>();
+        authMap = new ConcurrentHashMap<>();
+    }
+
+    public void clear() {
+        authMap.clear();
     }
 
     @NonNull
@@ -34,16 +36,14 @@ public class RequestInterceptor implements Interceptor {
         Request.Builder builder = request.newBuilder();
         if (url.contains("+") && local) builder.url(url.replace("+", "%2B"));
         if (url.contains("gitcode.net")) builder.header(HttpHeaders.USER_AGENT, Util.CHROME);
-        checkAuthUser(request.url(), builder);
+        if (request.tag(Auth.Context.class) == null && request.header(HttpHeaders.AUTHORIZATION) == null && request.url().uri().getUserInfo() == null) checkAuth(request.url(), builder);
         return chain.proceed(builder.build());
     }
 
-    private void checkAuthUser(HttpUrl url, Request.Builder builder) {
-        String user = url.uri().getUserInfo();
+    private void checkAuth(HttpUrl url, Request.Builder builder) {
+        String host = url.host();
         String auth = url.queryParameter("auth");
-        if (user != null) userMap.put(url.host(), user);
-        if (auth != null) authMap.put(url.host(), auth);
-        if (authMap.containsKey(url.host()) && auth == null) builder.url(url + (url.querySize() == 0 ? "?" : "&") + "auth=" + authMap.get(url.host()));
-        if (userMap.containsKey(url.host())) builder.header(HttpHeaders.AUTHORIZATION, Util.basic(userMap.get(url.host())));
+        if (auth != null) authMap.put(host, auth);
+        else if (authMap.containsKey(host)) builder.url(url.newBuilder().addQueryParameter("auth", authMap.get(host)).build());
     }
 }

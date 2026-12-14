@@ -63,6 +63,13 @@ public class Json {
         }
     }
 
+    private static final Gson STRICT = new GsonBuilder().setStrictness(com.google.gson.Strictness.STRICT).create();
+
+    public static JsonElement strict(String value) {
+        if (value == null || value.trim().isEmpty()) throw new IllegalArgumentException("Value must be JSON");
+        return STRICT.fromJson(value, JsonElement.class);
+    }
+
     public static boolean valid(String text) {
         try {
             new JSONObject(text);

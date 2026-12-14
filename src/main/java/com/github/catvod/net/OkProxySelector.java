@@ -1,69 +1,139 @@
 package com.github.catvod.net;
 
-import android.net.Uri;
-
+import com.github.catvod.bean.Proxy;
 import com.github.catvod.utils.Util;
 
 import java.io.IOException;
 import java.net.Authenticator;
-import java.net.InetSocketAddress;
-import java.net.PasswordAuthentication;
-import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
+import java.util.List;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
+import java.util.Objects;
+
+import okhttp3.HttpUrl;
 
 public class OkProxySelector extends ProxySelector {
 
-    private final List<String> hosts;
-    private Proxy proxy;
+    private volatile List<Proxy> proxy;
+    private final ProxySelector system;
+    private volatile int generation;
+    private boolean authSet;
 
     public OkProxySelector() {
-        this.hosts = new ArrayList<>();
+        proxy = Collections.emptyList();
+        system = ProxySelector.getDefault();
+        Authenticator.setDefault(new ProxyAuthenticator(this));
     }
 
-    public void addAll(List<String> hosts) {
-        this.hosts.addAll(hosts);
+    public synchronized void addAll(List<Proxy> items) {
+        if (items.isEmpty()) return;
+        items.forEach(Proxy::init);
+        // 代理规则整体替换为不可变快照：CopyOnWriteArrayList 不支持 listIterator().set()，
+        // core library desugaring 下 List.sort 会走默认实现并抛 UnsupportedOperationException；
+        // Collections.sort 与不可变快照可同时避免该异常与替换期间的读写竞态
+        List<Proxy> merged = new ArrayList<>(proxy);
+        merged.addAll(items);
+        Collections.sort(merged, null);
+        proxy = Collections.unmodifiableList(merged);
     }
 
-    public void clear() {
-        this.hosts.clear();
+    public synchronized void clear() {
+        Authenticator.setDefault(null);
+        generation++;
+        proxy = Collections.emptyList();
     }
 
-    public void setProxy(String proxy) {
-        this.proxy = getProxy(proxy);
+    public List<Proxy> getProxy() {
+        return proxy;
+    }
+
+    private List<java.net.Proxy> fallback(URI uri) {
+        return system != null ? system.select(uri) : Collections.singletonList(java.net.Proxy.NO_PROXY);
     }
 
     @Override
-    public List<Proxy> select(URI uri) {
-        if (proxy == null || hosts.isEmpty() || uri.getHost() == null || "127.0.0.1".equals(uri.getHost())) return Collections.singletonList(Proxy.NO_PROXY);
-        for (String host : hosts) if (Util.containOrMatch(uri.getHost(), host)) return Collections.singletonList(proxy);
-        return Collections.singletonList(Proxy.NO_PROXY);
+    public List<java.net.Proxy> select(URI uri) {
+        if (proxy.isEmpty() || uri.getHost() == null || "127.0.0.1".equals(uri.getHost())) return fallback(uri);
+        return getProxies(uri, find(uri));
+    }
+
+    Policy policy(HttpUrl url, Policy previous) {
+        URI uri = url.uri();
+        Proxy item = find(uri);
+        if (item == null && canInherit(uri, previous)) item = previous.rule;
+        List<java.net.Proxy> proxies = getProxies(uri, item);
+        return new Policy(url, item, proxies, system, generation);
+    }
+
+    private boolean canInherit(URI uri, Policy previous) {
+        return previous != null && previous.rule != null && previous.generation == generation && proxy.contains(previous.rule) && !previous.rule.getProxies().isEmpty() && uri.getHost() != null && !"127.0.0.1".equals(uri.getHost());
+    }
+
+    private List<java.net.Proxy> getProxies(URI uri, Proxy item) {
+        return item != null && !item.getProxies().isEmpty() ? item.getProxies() : fallback(uri);
+    }
+
+    Proxy find(URI uri) {
+        if (uri == null || uri.getHost() == null || "127.0.0.1".equals(uri.getHost())) return null;
+        for (Proxy item : proxy) for (String host : item.getHosts()) if (Util.containOrMatch(uri.getHost(), host)) return item;
+        return null;
     }
 
     @Override
     public void connectFailed(URI uri, SocketAddress socketAddress, IOException e) {
+        if (system != null) system.connectFailed(uri, socketAddress, e);
     }
 
-    private Proxy getProxy(String proxy) {
-        Uri uri = Uri.parse(proxy);
-        String userInfo = uri.getUserInfo();
-        if (userInfo != null && userInfo.contains(":")) setAuthenticator(userInfo);
-        if (uri.getScheme() == null || uri.getHost() == null || uri.getPort() <= 0) return Proxy.NO_PROXY;
-        if (uri.getScheme().startsWith("http")) return new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(uri.getHost(), uri.getPort()));
-        if (uri.getScheme().startsWith("socks")) return new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(uri.getHost(), uri.getPort()));
-        return Proxy.NO_PROXY;
-    }
+    static final class Policy extends ProxySelector {
 
-    private void setAuthenticator(String userInfo) {
-        Authenticator.setDefault(new Authenticator() {
-            @Override
-            protected PasswordAuthentication getPasswordAuthentication() {
-                return new PasswordAuthentication(userInfo.split(":")[0], userInfo.split(":")[1].toCharArray());
-            }
-        });
+        private final Proxy rule;
+        private final List<java.net.Proxy> proxies;
+        private final ProxySelector system;
+        private final int generation;
+        private final String scheme;
+        private final String host;
+        private final int port;
+
+        private Policy(HttpUrl url, Proxy rule, List<java.net.Proxy> proxies, ProxySelector system, int generation) {
+            this.scheme = url.scheme();
+            this.host = url.host();
+            this.port = url.port();
+            this.rule = rule;
+            this.proxies = Collections.unmodifiableList(new ArrayList<>(proxies));
+            this.system = system;
+            this.generation = generation;
+        }
+
+        Proxy rule() {
+            return rule;
+        }
+
+        boolean sharesProxyCredentials(Policy other) {
+            return other != null && rule == other.rule && system == other.system && generation == other.generation && proxies.equals(other.proxies);
+        }
+
+        @Override
+        public List<java.net.Proxy> select(URI uri) {
+            return proxies;
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress socketAddress, IOException e) {
+            if (system != null) system.connectFailed(uri, socketAddress, e);
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (!(object instanceof Policy other)) return false;
+            return rule == other.rule && system == other.system && generation == other.generation && port == other.port && scheme.equals(other.scheme) && host.equals(other.host) && proxies.equals(other.proxies);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(System.identityHashCode(rule), System.identityHashCode(system), generation, scheme, host, port, proxies);
+        }
     }
 }
