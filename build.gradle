@@ -5,7 +5,9 @@ plugins {
 
 android {
     namespace 'com.github.catvod.crawler'
-    compileSdk 37
+    // 保持 36：官方 SDK 仓库无 platforms;android-37 包路径（仅 37.0/37.1/37.2），
+    // JitPack/AGP 8.7.3 无法自动下载该平台包，会报 "Failed to find Platform SDK with path: platforms;android-37"
+    compileSdk 36
 
     defaultConfig {
         minSdk 23
@@ -35,7 +37,7 @@ android {
 }
 
 def gsonVersion = '2.13.2'
-def okhttpVersion = '5.5.1'
+def okhttpVersion = '5.4.0'
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
@@ -44,7 +46,7 @@ dependencies {
     api 'com.orhanobut:logger:2.2.0'
     api 'net.sourceforge.streamsupport:android-retrofuture:1.7.4'
     api "com.google.code.gson:gson:$gsonVersion"
-    // 5.4.0 引入 Chain.withProxySelector（ProxyRedirectInterceptor 依赖）；5.5 Dns 接口仅新增 default 方法，vendored DnsOverHttps 兼容
+    // 5.4.0 引入 Chain.withProxySelector（ProxyRedirectInterceptor 依赖）；5.5 的 okhttp-android 要求 minCompileSdk=37，与 compileSdk 36 不兼容
     api "com.squareup.okhttp3:okhttp:$okhttpVersion"
     api 'androidx.preference:preference:1.2.1'
     api('com.google.guava:guava:33.0.0-android') {
