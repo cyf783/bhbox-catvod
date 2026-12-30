@@ -22,6 +22,7 @@ public class Runtime {
     private volatile Function<String, Boolean> openWeb;
     private volatile Net.Cookies cookies;
     private volatile Supplier<String> userAgent;
+    private volatile Supplier<String> serverAddress;
     private WeakReference<Context> context;
 
     private static Runtime get() {
@@ -90,6 +91,16 @@ public class Runtime {
     public static String userAgent() {
         Supplier<String> userAgent = get().userAgent;
         return userAgent == null ? "" : userAgent.get();
+    }
+
+    /** 本地服务地址（SpiderApi.getAddress 使用）：宿主注入，缺省返回空串。 */
+    public static void setServerAddress(Supplier<String> serverAddress) {
+        get().serverAddress = serverAddress;
+    }
+
+    public static String serverAddress() {
+        Supplier<String> supplier = get().serverAddress;
+        return supplier == null ? "" : supplier.get();
     }
 
     private static class Loader {

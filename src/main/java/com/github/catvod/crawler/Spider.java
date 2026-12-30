@@ -14,10 +14,13 @@ import java.util.List;
 import java.util.Map;
 
 import okhttp3.Dns;
+import okhttp3.OkHttpClient;
 
 public abstract class Spider {
 
+    public static JSONObject empty = new JSONObject();
     public String siteKey;
+    protected static Context mContext;
     private final Dialog dialog = new Dialog();
 
     public JSONObject dialog(JSONObject options) throws Exception {
@@ -36,7 +39,12 @@ public abstract class Spider {
         return Runtime.activity();
     }
 
-    public void init(Context context) throws Exception {}
+    public void init(Context context) throws Exception {
+        mContext = context;
+    }
+
+    public void initApi(SpiderApi api) {
+    }
 
     public void init(Context context, String extend) throws Exception {
         init(context);
@@ -90,6 +98,44 @@ public abstract class Spider {
         return null;
     }
 
+    public Object[] proxy(Map<String, String> params) {
+        try {
+            return proxyLocal(params);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public void cancelByTag() {
+    }
+
+    public void cancelSearch() {
+    }
+
+    public String callExtension(String method, Map<String, Object> args) throws Exception {
+        java.lang.reflect.Method target;
+        Object result;
+        if ("comment".equals(method) || "commentContent".equals(method)) {
+            try {
+                target = getClass().getMethod(method, List.class, String.class);
+                result = target.invoke(this, args.get("ids"), String.valueOf(args.get("pg")));
+            } catch (NoSuchMethodException missing) {
+                try {
+                    target = getClass().getMethod(method, List.class);
+                    result = target.invoke(this, args.get("ids"));
+                } catch (NoSuchMethodException noSingleIds) {
+                    target = getClass().getMethod(method, Map.class);
+                    result = target.invoke(this, args);
+                }
+            }
+        } else {
+            target = getClass().getMethod(method, Map.class);
+            result = target.invoke(this, args);
+        }
+        if (result instanceof Map) return new JSONObject((Map<?, ?>) result).toString();
+        return result == null ? null : result.toString();
+    }
+
     public String action(String action) throws Exception {
         return null;
     }
@@ -105,6 +151,10 @@ public abstract class Spider {
 
     public static Dns safeDns() {
         return OkHttp.dns();
+    }
+
+    public static OkHttpClient client() {
+        return OkHttp.client();
     }
 
 }
