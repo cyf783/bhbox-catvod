@@ -5,13 +5,17 @@ import com.github.catvod.utils.Util;
 
 import java.io.IOException;
 import java.net.Authenticator;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
-import java.util.List;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import okhttp3.HttpUrl;
 
@@ -21,6 +25,9 @@ public class OkProxySelector extends ProxySelector {
     private final ProxySelector system;
     private volatile int generation;
     private boolean authSet;
+    /** VPM 模块内部代理：未命中配置代理规则时接管；回环与 bypass 直连。 */
+    private volatile Proxy moduleProxy;
+    private volatile Set<String> moduleBypass = Collections.emptySet();
 
     public OkProxySelector() {
         proxy = Collections.emptyList();
@@ -46,25 +53,59 @@ public class OkProxySelector extends ProxySelector {
         proxy = Collections.emptyList();
     }
 
+    /** 接入模块本地 HTTP 代理；配置代理规则仍优先。 */
+    public synchronized void setModuleProxy(int port, Set<String> bypass) {
+        moduleProxy = new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", port));
+        Set<String> copy = new HashSet<>();
+        if (bypass != null) {
+            for (String host : bypass) {
+                if (host != null && !host.trim().isEmpty()) copy.add(host.trim());
+            }
+        }
+        moduleBypass = Collections.unmodifiableSet(copy);
+        generation++;
+    }
+
+    public synchronized void clearModuleProxy() {
+        moduleProxy = null;
+        moduleBypass = Collections.emptySet();
+        generation++;
+    }
+
+    private boolean moduleProxyApplies(URI uri) {
+        if (moduleProxy == null || uri == null || uri.getHost() == null) return false;
+        String host = uri.getHost();
+        if ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host)) return false;
+        for (String rule : moduleBypass) if (Util.containOrMatch(host, rule)) return false;
+        return true;
+    }
+
     public List<Proxy> getProxy() {
         return proxy;
     }
 
-    private List<java.net.Proxy> fallback(URI uri) {
-        return system != null ? system.select(uri) : Collections.singletonList(java.net.Proxy.NO_PROXY);
+    private List<Proxy> fallback(URI uri) {
+        return system != null ? system.select(uri) : Collections.singletonList(Proxy.NO_PROXY);
     }
 
     @Override
-    public List<java.net.Proxy> select(URI uri) {
-        if (proxy.isEmpty() || uri.getHost() == null || "127.0.0.1".equals(uri.getHost())) return fallback(uri);
-        return getProxies(uri, find(uri));
+    public List<Proxy> select(URI uri) {
+        if (uri == null || uri.getHost() == null || "127.0.0.1".equals(uri.getHost())) return fallback(uri);
+        if (!proxy.isEmpty()) {
+            Proxy item = find(uri);
+            if (item != null) return getProxies(uri, item);
+        }
+        if (moduleProxyApplies(uri)) return Collections.singletonList(moduleProxy);
+        return fallback(uri);
     }
 
     Policy policy(HttpUrl url, Policy previous) {
         URI uri = url.uri();
         Proxy item = find(uri);
         if (item == null && canInherit(uri, previous)) item = previous.rule;
-        List<java.net.Proxy> proxies = getProxies(uri, item);
+        List<Proxy> proxies = item != null && !item.getProxies().isEmpty()
+                ? item.getProxies()
+                : (moduleProxyApplies(uri) ? Collections.singletonList(moduleProxy) : fallback(uri));
         return new Policy(url, item, proxies, system, generation);
     }
 
@@ -72,7 +113,7 @@ public class OkProxySelector extends ProxySelector {
         return previous != null && previous.rule != null && previous.generation == generation && proxy.contains(previous.rule) && !previous.rule.getProxies().isEmpty() && uri.getHost() != null && !"127.0.0.1".equals(uri.getHost());
     }
 
-    private List<java.net.Proxy> getProxies(URI uri, Proxy item) {
+    private List<Proxy> getProxies(URI uri, Proxy item) {
         return item != null && !item.getProxies().isEmpty() ? item.getProxies() : fallback(uri);
     }
 
@@ -90,14 +131,14 @@ public class OkProxySelector extends ProxySelector {
     static final class Policy extends ProxySelector {
 
         private final Proxy rule;
-        private final List<java.net.Proxy> proxies;
+        private final List<Proxy> proxies;
         private final ProxySelector system;
         private final int generation;
         private final String scheme;
         private final String host;
         private final int port;
 
-        private Policy(HttpUrl url, Proxy rule, List<java.net.Proxy> proxies, ProxySelector system, int generation) {
+        private Policy(HttpUrl url, Proxy rule, List<Proxy> proxies, ProxySelector system, int generation) {
             this.scheme = url.scheme();
             this.host = url.host();
             this.port = url.port();
@@ -116,7 +157,7 @@ public class OkProxySelector extends ProxySelector {
         }
 
         @Override
-        public List<java.net.Proxy> select(URI uri) {
+        public List<Proxy> select(URI uri) {
             return proxies;
         }
 
